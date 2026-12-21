@@ -97,6 +97,9 @@ test('完整流程', { timeout: 60e3 }, async (t) => {
   assert.strictEqual(fs.readdirSync(path.join(app.dir, 'data/history')).length >= 1, true);
   app = start(cfg, app.dir);
   await until(() => app.out.includes('路由器状态：已连接'));
+  // 网页登录在重启后仍有效，磁盘上没有会话标识原文
+  assert.strictEqual((await call(port, 'GET', '/api/state', { cookie })).status, 200);
+  assert.ok(!fs.readFileSync(path.join(app.dir, 'data/sessions.json'), 'utf8').includes(cookie.split('=')[1]));
 
   // 路由器密码改变后只尝试一次，不反复重试
   state.password = 'changed';
@@ -106,6 +109,36 @@ test('完整流程', { timeout: 60e3 }, async (t) => {
   await sleep(4500);
   assert.strictEqual(state.attempts, n + 1);
   assert.strictEqual((await call(port, 'POST', '/api/login', { body: { password: 'changed' } })).status, 200);
+  assert.strictEqual((await call(port, 'GET', '/api/state', { cookie })).status, 401);
+});
+
+test('setpw 保存密码并自动登录', { timeout: 40e3 }, async (t) => {
+  const { server, state } = createMock({ password: 'My Pass#1' });
+  const cfg = { port: await freePort(), listen: '127.0.0.1', router: { host: `127.0.0.1:${await listen(server)}` }, sampleSeconds: 2 };
+  let app = start(cfg);
+  t.after(() => { app.child.kill('SIGKILL'); server.closeAllConnections?.(); server.close(); });
+  await until(() => app.out.includes('启动成功'));
+  app.child.stdin.write('help\r\n');
+  await until(() => app.out.includes('stop - 安全关闭服务并停止进程'));
+  app.child.stdin.write('setpw\r\n');
+  await until(() => app.out.includes('用法：setpw'));
+  app.child.stdin.write('setpw wrong\r\n');
+  await until(() => app.out.includes('没有保存'));
+  assert.ok(!fs.existsSync(path.join(app.dir, 'data/credential.json')));
+  app.child.stdin.write('SetPassword My Pass#1\r\n');
+  await until(() => app.out.includes('密码已保存') && app.out.includes('路由器状态：已连接'));
+  // 已连接时输错，不影响原有凭据和采集
+  app.child.stdin.write('setpw wrong2\r\n');
+  await until(() => app.out.split('没有保存').length === 3);
+  app.child.stdin.write('setpasswrd My Pass#1\r\n');
+  await until(() => app.out.includes('未知命令：setpasswrd'));
+  assert.ok(!app.out.includes('Pass#1') && !app.out.includes('wrong'));
+  app.child.stdin.write('stop\r\n');
+  assert.strictEqual(await app.exit, 0);
+  const n = state.logins;
+  app = start(cfg, app.dir);
+  await until(() => app.out.includes('路由器状态：已连接'));
+  assert.strictEqual(state.logins, n + 1);
 });
 
 test('stdin 关闭后继续运行；配置错误时给出提示', { timeout: 20e3 }, async () => {

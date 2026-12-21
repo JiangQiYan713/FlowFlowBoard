@@ -19,6 +19,7 @@ class Collector {
     this.failures = 0;
     this.timer = null;
     this.run = 0;
+    this.onPasswordChange = () => {};
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (saved.driver === this.driverName) {
@@ -37,6 +38,11 @@ class Collector {
   // 校验面板登录密码。已有可用凭据时只在本地比对，避免试错触发路由器的登录锁定
   async authenticate(password) {
     if (this.credential && this.state !== 'rejected') return this.driver.matches(this.credential, password);
+    return this.setPassword(password);
+  }
+
+  // 用路由器验证密码，通过后保存并开始采集；不通过时保留原有凭据
+  async setPassword(password) {
     const credential = await this.driver.createCredential(password);
     try {
       await this.driver.login(credential);
@@ -44,8 +50,10 @@ class Collector {
       if (e instanceof AuthError) return false;
       throw e;
     }
+    const changed = this.credential && !this.driver.matches(this.credential, password);
     this.credential = credential;
     fs.writeFileSync(this.file, JSON.stringify({ driver: this.driverName, credential }), { mode: 0o600 });
+    if (changed) this.onPasswordChange();
     this.start(true);
     return true;
   }

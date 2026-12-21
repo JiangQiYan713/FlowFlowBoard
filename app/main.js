@@ -19,6 +19,13 @@ const SESSION_MS = 30 * 86400e3;
 const FAIL_WINDOW = 10 * 60e3;
 const FAIL_LIMIT = 5;
 const LISTEN_RETRY = 10e3;
+const HELP = [
+  'setpassword <密码> - 保存路由器管理密码并自动登录（简写 setpw）',
+  'update - 检查更新',
+  'update confirm - 下载并安装更新，然后自动重启',
+  'stop - 安全关闭服务并停止进程',
+  'help - 显示本帮助',
+];
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
@@ -36,8 +43,33 @@ function redact(value, key = '') {
     .replace(/\b(\d{1,3}\.){3}(\d{1,3})\b/g, 'x.x.x.$2');
 }
 
+// 网页登录状态。只保存会话标识的哈希，重启后浏览器无需重新登录
+class Sessions {
+  constructor(cfg) {
+    this.file = path.join(cfg.dataDir, 'sessions.json');
+    this.map = new Map();
+    try { this.map = new Map(Object.entries(JSON.parse(fs.readFileSync(this.file, 'utf8')))); } catch { /* 首次运行 */ }
+  }
+  static key(id) { return crypto.createHash('sha256').update(id).digest('hex'); }
+  has(id) { return this.map.get(Sessions.key(id)) > Date.now(); }
+  create(expires) {
+    const id = crypto.randomBytes(24).toString('base64url');
+    this.map.set(Sessions.key(id), expires);
+    this.save();
+    return id;
+  }
+  delete(id) { this.map.delete(Sessions.key(id)); this.save(); }
+  clear() { this.map.clear(); this.save(); }
+  save() {
+    for (const [k, expires] of this.map) if (!(expires > Date.now())) this.map.delete(k);
+    fs.writeFileSync(this.file, JSON.stringify(Object.fromEntries(this.map)), { mode: 0o600 });
+  }
+}
+
 function createApp(cfg, collector, store) {
-  const sessions = new Map();
+  const sessions = new Sessions(cfg);
+  // 路由器密码改变后，旧密码登录的网页全部失效
+  collector.onPasswordChange = () => sessions.clear();
   const failures = new Map();
   const files = Object.fromEntries(Object.entries(STATIC).map(([url, [file, type]]) => [url, { type, body: fs.readFileSync(path.join(__dirname, 'public', file)) }]));
 
@@ -63,10 +95,7 @@ function createApp(cfg, collector, store) {
   function sessionId(req) {
     const found = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.headers.cookie || '');
     if (!found) return null;
-    const expires = sessions.get(found[1]);
-    if (expires > Date.now()) return found[1];
-    sessions.delete(found[1]);
-    return null;
+    return sessions.has(found[1]) ? found[1] : null;
   }
 
   function readJson(req) {
@@ -98,8 +127,7 @@ function createApp(cfg, collector, store) {
     }
     if (!ok) return send(req, res, 401, { error: '密码不正确' });
     failures.delete(ip);
-    const id = crypto.randomBytes(24).toString('base64url');
-    sessions.set(id, now + SESSION_MS);
+    const id = sessions.create(now + SESSION_MS);
     return send(req, res, 200, { ok: true }, undefined, {
       'Set-Cookie': `${COOKIE}=${id}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; Secure; SameSite=Strict`,
     });
@@ -255,8 +283,8 @@ function main() {
     if (process.send) process.send('ready');
     if (pair.created) log('已生成自签名证书：data/cert.pem');
     await printAddresses(cfg, driver.host);
-    if (!collector.credential) log('首次使用：请打开上面的地址，用路由器管理密码登录');
-    log('可用命令：stop 安全停止，update 检查更新，update confirm 下载并安装更新');
+    if (!collector.credential) log('首次使用：输入 setpw 路由器管理密码，或打开上面的地址登录');
+    log('输入 help 查看可用命令');
     collector.start();
   });
 
@@ -264,19 +292,30 @@ function main() {
   process.on('message', (m) => { if (m === 'stop') stop(); });
   process.on('disconnect', () => stop());
 
+  async function setPassword(password) {
+    if (!password) { log('用法：setpw 路由器管理密码'); return; }
+    log('正在用路由器验证密码...');
+    if (await collector.setPassword(password)) log('密码已保存（只保存哈希），以后启动会自动登录路由器');
+    else log('[ERROR] 路由器拒绝了这个密码，没有保存');
+  }
+
   async function command(text) {
-    const cmd = text.trim().toLowerCase().replace(/\s+/g, ' ');
+    const [, word, rest] = /^(\S*)\s*(.*)$/.exec(text.trim());
+    const cmd = `${word} ${rest}`.trim().toLowerCase().replace(/\s+/g, ' ');
     if (/^(stop|exit|quit)$/.test(cmd)) stop();
+    else if (/^(setpassword|setpw)$/i.test(word)) await setPassword(rest);
+    else if (cmd === 'help') for (const h of HELP) log(h);
     else if (cmd === 'update') await updater.check();
     else if (cmd === 'update confirm') { if (await updater.install()) stop(RESTART_CODE); }
-    else if (cmd) log(`未知命令：${cmd.slice(0, 40)}。可用命令：stop、update、update confirm`);
+    // 不回显参数，以免把输错命令时附带的密码写进日志
+    else if (cmd) log(`未知命令：${word.slice(0, 20)}。输入 help 查看可用命令`);
   }
   let line = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('error', () => {});
   process.stdin.on('data', (chunk) => {
     const lines = (line + chunk).split(/[\r\n]+/);
-    line = lines.pop().slice(-64);
+    line = lines.pop().slice(-256);
     for (const l of lines) command(l).catch((e) => log(`[ERROR] ${e.message}`));
   });
 }
