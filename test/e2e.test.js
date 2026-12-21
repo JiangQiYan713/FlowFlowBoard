@@ -141,6 +141,55 @@ test('setpw 保存密码并自动登录', { timeout: 40e3 }, async (t) => {
   assert.strictEqual(state.logins, n + 1);
 });
 
+test('重命名与静态 DHCP', { timeout: 40e3 }, async (t) => {
+  const { server, state } = createMock();
+  const cfg = { port: await freePort(), listen: '127.0.0.1', router: { host: `127.0.0.1:${await listen(server)}` }, sampleSeconds: 2 };
+  // 模拟路由器监听在 127.0.0.1，网段检查用的地址单独改写
+  const { Collector } = require('../app/collector');
+  const { Store } = require('../app/store');
+  const Xiaomi = require('../app/drivers/xiaomi');
+  const app = start(cfg);
+  t.after(() => { app.child.kill('SIGKILL'); server.closeAllConnections?.(); server.close(); });
+  await until(() => app.out.includes('启动成功'));
+  const ok = await call(cfg.port, 'POST', '/api/login', { body: { password: 'router-pass' } });
+  const cookie = ok.headers['set-cookie'][0].split(';')[0];
+  const post = (url, body) => call(cfg.port, 'POST', url, { cookie, body });
+  const get = async () => (await call(cfg.port, 'GET', '/api/state', { cookie })).json();
+  await until(async () => (await get()).bindings);
+  const mac = 'AA:BB:CC:00:00:00';
+  assert.strictEqual((await call(cfg.port, 'POST', '/api/rename', { body: { mac, alias: 'x' } })).status, 401);
+  assert.strictEqual((await post('/api/rename', { mac: '__proto__', alias: 'x' })).status, 404);
+  assert.strictEqual((await post('/api/rename', { mac, alias: '字'.repeat(41) })).status, 400);
+  assert.strictEqual((await post('/api/rename', { mac, alias: ' 电视 ' })).status, 200);
+  let s = await get();
+  assert.strictEqual(s.aliases[mac], '电视');
+  assert.strictEqual(s.latest.devices[0].name, '客厅电视');
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(app.dir, 'data/aliases.json'))), { [mac]: '电视' });
+  await post('/api/rename', { mac, alias: '' });
+  assert.deepStrictEqual((await get()).aliases, {});
+  assert.match((await post('/api/bind', { mac, ip: '192.168.31.50' })).json().error, /127\.0\.0\. 开头/);
+
+  const dataDir = tmp();
+  const store = new Store({ dataDir, keepDays: 7, sampleSeconds: 2 });
+  const driver = new Xiaomi(cfg.router);
+  const c = new Collector({ ...cfg, dataDir, router: { driver: 'xiaomi' } }, driver, store, () => {});
+  t.after(() => { c.stop(); driver.agent.destroy(); });
+  assert.ok(await c.setPassword('router-pass'));
+  await until(() => c.bindings);
+  driver.host = '192.168.31.1';
+  const net4 = driver.request;
+  driver.request = function request(...a) { this.host = '127.0.0.1'; const p = net4.apply(this, a); this.host = '192.168.31.1'; return p; };
+  await c.setBinding(mac, '192.168.31.50');
+  assert.strictEqual(c.bindings[mac], '192.168.31.50');
+  assert.strictEqual(state.binds['AA:BB:CC:00:00:03'], '192.168.31.13');
+  for (const [ip, why] of [['abc', /正确的 IP/], ['10.0.0.5', /开头/], ['192.168.31.1', /路由器自己/], ['192.168.31.255', /1-254/], ['192.168.31.13', /已绑定给 NAS/], ['192.168.31.11', /正被 iPhone-15 使用/], ['192.168.31.66', /模拟的路由器错误/], ['192.168.31.77', /没有保存/]]) {
+    await assert.rejects(c.setBinding(mac, ip), why);
+  }
+  assert.strictEqual(state.binds[mac], '192.168.31.50');
+  await c.setBinding(mac, '');
+  assert.deepStrictEqual(state.binds, { 'AA:BB:CC:00:00:03': '192.168.31.13' });
+});
+
 test('stdin 关闭后继续运行；配置错误时给出提示', { timeout: 20e3 }, async () => {
   const app = start({ port: await freePort(), listen: '127.0.0.1' });
   app.child.stdin.end();

@@ -52,6 +52,9 @@ class Store {
     this.pending = [];
     this.devices = {};
     try { this.devices = JSON.parse(fs.readFileSync(this.namesFile, 'utf8')); } catch { /* 首次运行 */ }
+    this.aliasFile = path.join(cfg.dataDir, 'aliases.json');
+    this.aliases = {};
+    try { this.aliases = JSON.parse(fs.readFileSync(this.aliasFile, 'utf8')); } catch { /* 还没有重命名过 */ }
     this.prune(now);
     for (const f of this.files()) {
       for (const line of fs.readFileSync(path.join(this.dir, f), 'utf8').split('\n')) {
@@ -63,6 +66,12 @@ class Store {
       }
     }
     this.minutes.sort((a, b) => a.t - b.t);
+  }
+
+  // 本地重命名，不影响路由器里的名称；空名称表示恢复原名
+  rename(mac, alias) {
+    if (alias) this.aliases[mac] = alias; else delete this.aliases[mac];
+    fs.writeFileSync(this.aliasFile, JSON.stringify(this.aliases, null, 2));
   }
 
   files() {

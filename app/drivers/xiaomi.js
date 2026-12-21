@@ -8,6 +8,9 @@ const DEFAULT_KEY = 'a2ffa5c9be07488bbb04a3a47d3c5f6a';
 const DEVICE_LIST_EVERY = 5;
 const LINKS = { 0: '有线', 1: '2.4G', 2: '5G', 3: '访客' };
 
+const PROTOS = { 1: 'tcp', 2: 'udp', 3: 'both' };
+const PROTO_IDS = { tcp: 1, udp: 2, both: 3 };
+
 const hash = (algo, text) => crypto.createHash(algo).update(text).digest('hex');
 
 function num(value) {
@@ -109,15 +112,15 @@ class XiaomiDriver {
     throw new Error(`路由器登录失败（code ${last.code}${last.msg ? '，' + last.msg : ''}）`);
   }
 
-  async api(path) {
+  async api(path, form) {
     if (!this.token) throw new AuthError('尚未登录路由器');
-    const data = await this.json(`/;stok=${this.token}/api/${path}`);
+    const data = await this.json(`/;stok=${this.token}/api/${path}`, form);
     const code = Number(data.code);
     if (code === 401) {
       this.token = null;
       throw new AuthError('路由器登录已过期');
     }
-    if (code !== 0) throw new Error(`路由器接口 ${path} 返回错误（code ${data.code}）`);
+    if (code !== 0) throw new Error(data.msg ? `路由器提示：${data.msg}（code ${data.code}）` : `路由器接口 ${path} 返回错误（code ${data.code}）`);
     return data;
   }
 
@@ -184,10 +187,57 @@ class XiaomiDriver {
     return { wan, devices };
   }
 
+  async bindings() {
+    const { list } = await this.api('xqnetwork/macbind_info');
+    return (Array.isArray(list) ? list : []).filter((b) => b && b.mac).map((b) => ({
+      mac: String(b.mac).toUpperCase(),
+      ip: String((Array.isArray(b.ip) ? (b.ip[0] || {}).ip : b.ip) || ''),
+    }));
+  }
+
+  async bind({ mac, ip, name }) {
+    await this.api('xqnetwork/mac_bind', { data: JSON.stringify([{ mac, ip, name }]) });
+  }
+
+  async unbind(mac) {
+    await this.api('xqnetwork/mac_unbind', { mac });
+  }
+
+  async forwards() {
+    const data = await this.api('xqnetwork/portforward?ftype=0');
+    const list = [];
+    for (const f of Array.isArray(data.list) ? data.list : []) {
+      const range = f.srcport && typeof f.srcport === 'object';
+      const from = Number(range ? f.srcport.f : f.srcport);
+      const to = Number(range ? f.srcport.t : f.srcport);
+      if (!(from > 0 && to >= from)) continue;
+      list.push({ name: String(f.name || ''), proto: PROTOS[f.proto] || 'tcp', from, to, ip: String(f.destip || ''), port: range ? null : Number(f.destport) || from });
+    }
+    return { list, dmz: Number(data.status) === 2 };
+  }
+
+  async addForward(r) {
+    const common = { name: r.name, proto: PROTO_IDS[r.proto], ip: r.ip };
+    if (r.port === null) await this.api('xqnetwork/add_range_redirect', { ...common, fport: r.from, tport: r.to });
+    else await this.api('xqnetwork/add_redirect', { ...common, sport: r.from, dport: r.port });
+  }
+
+  async removeForward(r) {
+    // 固件在端口为 0 或缺失时会删除全部规则，必须先确认端口有效
+    if (!Number.isInteger(r.from) || r.from < 1 || !PROTO_IDS[r.proto]) throw new Error('规则端口无效，已取消删除');
+    await this.api('xqnetwork/delete_redirect', { port: r.from, proto: PROTO_IDS[r.proto] });
+  }
+
+  async applyForwards() {
+    await this.api('xqnetwork/redirect_apply');
+  }
+
   async diagnostics() {
     return {
       status: await this.api('misystem/status'),
       devicelist: await this.api('misystem/devicelist?mlo=1'),
+      macbind: await this.api('xqnetwork/macbind_info').catch((e) => e.message),
+      portforward: await this.api('xqnetwork/portforward?ftype=0').catch((e) => e.message),
     };
   }
 }

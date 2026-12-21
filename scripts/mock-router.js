@@ -7,7 +7,11 @@ const KEY = 'a2ffa5c9be07488bbb04a3a47d3c5f6a';
 const NAMES = ['客厅电视', 'iPhone-15', '办公台式机', 'NAS', '小米手环网关', 'iPad', '<img src=x onerror=alert(1)>', '扫地机器人'];
 
 function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noDev = false } = {}) {
-  const state = { password, logins: 0, attempts: 0, token: null, lists: 0 };
+  const state = { password, logins: 0, attempts: 0, token: null, lists: 0, dmz: false, applied: 0, failAdds: 0, forwards: [
+    { name: '网页', proto: 1, srcport: 8443, destip: '192.168.31.13', destport: '443', ftype: 1 },
+    { name: '我的世界', proto: 3, srcport: 25565, destip: '192.168.31.12', destport: '25565', ftype: 1 },
+    { name: 'BT', proto: 3, srcport: { f: 6881, t: 6889 }, destip: '192.168.31.13', ftype: 2 },
+  ], binds: { 'AA:BB:CC:00:00:03': '192.168.31.13' } };
   const began = Date.now();
   const totals = NAMES.map(() => [1e6, 1e6]);
   let last = began;
@@ -47,6 +51,32 @@ function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noD
         const sum = (k) => String(NAMES.reduce((n, _, i) => n + speeds(i)[k], 0));
         return json({ code: 0, dev: noDev ? [] : NAMES.map((n, i) => ({ mac: mac(i), devname: n, ...row(i) })), wan: { downspeed: sum(0), upspeed: sum(1) } });
       }
+      if (m[2] === 'xqnetwork/macbind_info') return json({ code: 0, list: Object.entries(state.binds).map(([k, ip]) => ({ mac: k, ip, name: 'x', tag: 1 })) });
+      if (m[2] === 'xqnetwork/mac_bind') {
+        if (!new URLSearchParams(body).get('data')) return json({ code: 1523, msg: '参数错误' });
+        for (const b of JSON.parse(new URLSearchParams(body).get('data'))) {
+          if (b.ip.endsWith('.66')) return json({ code: 1592, msg: '模拟的路由器错误' });
+          if (!b.ip.endsWith('.77')) state.binds[b.mac] = b.ip;
+        }
+        return json({ code: 0 });
+      }
+      const form = new URLSearchParams(body);
+      const first = (r) => (r.srcport.f || r.srcport);
+      if (m[2].startsWith('xqnetwork/portforward')) return json({ code: 0, status: state.dmz ? 2 : 1, list: state.forwards });
+      if (m[2] === 'xqnetwork/redirect_apply') { state.applied++; return json({ code: 0 }); }
+      if (m[2] === 'xqnetwork/delete_redirect') {
+        const port = Number(form.get('port')) || 0;
+        state.forwards = port ? state.forwards.filter((r) => first(r) !== port || r.proto !== Number(form.get('proto'))) : [];
+        return json({ code: 0 });
+      }
+      if (/^xqnetwork\/add_(range_)?redirect$/.test(m[2])) {
+        if (state.failAdds > 0) { state.failAdds--; return json({ code: 1537, msg: '模拟的参数错误' }); }
+        const base = { name: form.get('name'), proto: Number(form.get('proto')), destip: form.get('ip') };
+        state.forwards.push(m[2].includes('range') ? { ...base, ftype: 2, srcport: { f: Number(form.get('fport')), t: Number(form.get('tport')) } }
+          : { ...base, ftype: 1, srcport: Number(form.get('sport')), destport: form.get('dport') });
+        return json({ code: 0 });
+      }
+      if (m[2] === 'xqnetwork/mac_unbind') { delete state.binds[new URLSearchParams(body).get('mac')]; return json({ code: 0 }); }
       if (m[2].startsWith('misystem/devicelist')) {
         state.lists++;
         return json({ code: 0, list: NAMES.map((n, i) => ({ mac: mac(i), name: n, online: 1, isap: 0, type: i % 3, ip: [{ ip: `192.168.31.${10 + i}`, active: 1 }], statistics: { downspeed: row(i).downspeed, upspeed: row(i).upspeed, online: '100' } })) });

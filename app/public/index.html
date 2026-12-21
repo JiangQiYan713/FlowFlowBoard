@@ -28,6 +28,10 @@
     <a id="diag" href="api/diagnostics" download>导出诊断</a>
     <button id="logout" type="button" class="link">退出</button>
   </header>
+  <nav class="tabs" id="tab" aria-label="页面">
+    <button type="button" data-v="traffic">流量</button><button type="button" data-v="forward">端口转发</button>
+  </nav>
+  <div id="tab-traffic">
   <div class="controls">
     <div class="seg" id="range" role="group" aria-label="时间范围">
       <button type="button" data-v="5m">5 分钟</button><button type="button" data-v="1h">1 小时</button><button type="button" data-v="24h">24 小时</button><button type="button" data-v="7d">7 天</button>
@@ -63,12 +67,69 @@
   </div>
   <p id="empty" class="muted" hidden></p>
   <div id="cards"></div>
-  <div id="table-wrap" hidden><table>
-    <thead><tr><th>设备</th><th>IP</th><th>连接</th><th class="n">当前下行</th><th class="n">当前上行</th><th class="n">平均下行</th><th class="n">平均上行</th><th class="n">峰值下行</th><th class="n">峰值上行</th></tr></thead>
+  <div id="table-wrap" class="table" hidden><table>
+    <thead><tr><th>设备</th><th>IP</th><th>连接</th><th class="n">当前下行</th><th class="n">当前上行</th><th class="n">平均下行</th><th class="n">平均上行</th><th class="n">峰值下行</th><th class="n">峰值上行</th><th></th></tr></thead>
     <tbody id="rows"></tbody>
   </table></div>
+  </div>
+  <div id="tab-forward" hidden>
+    <div class="head controls">
+      <button type="button" id="fw-add" class="button main">新建规则</button>
+      <button type="button" id="fw-reload" class="button">刷新</button>
+      <span class="spacer"></span>
+      <label class="check"><input type="checkbox" id="fw-grouped"> 按分组显示</label>
+    </div>
+    <p id="fw-message" role="status"></p>
+    <div id="fw-table" class="table" hidden><table>
+      <thead id="fw-head"><tr>
+        <th><button type="button" data-sort="name" data-label="名称"></button></th>
+        <th><button type="button" data-sort="proto" data-label="协议"></button></th>
+        <th class="n"><button type="button" data-sort="port" data-label="外部端口"></button></th>
+        <th><button type="button" data-sort="ip" data-label="内部 IP"></button></th>
+        <th class="n">内部端口</th>
+        <th><button type="button" data-sort="created" data-label="创建时间"></button></th>
+        <th><button type="button" data-sort="updated" data-label="修改时间"></button></th>
+        <th></th>
+      </tr></thead>
+      <tbody id="fw-rows"></tbody>
+    </table></div>
+    <p class="muted">规则保存在路由器里；分组和时间由本面板记录。首次使用前就有的规则，创建时间显示为“未知”。在小米后台做的改动，按面板发现的时间记录，最多晚 5 分钟。</p>
+  </div>
 </div>
+<dialog id="edit" aria-labelledby="edit-title">
+  <div class="head"><h2 id="edit-title"></h2><span class="spacer"></span><button type="button" class="link" id="edit-close">关闭</button></div>
+  <p class="muted" id="edit-info"></p>
+  <form id="rename-form">
+    <label for="alias">显示名称</label>
+    <div class="row"><input id="alias" maxlength="40" autocomplete="off"><button type="submit">保存</button><button type="button" id="alias-reset">恢复原名</button></div>
+    <p class="muted">只在本面板显示，不会修改路由器里的名称。</p>
+  </form>
+  <form id="bind-form">
+    <label for="bind-ip">静态 DHCP（固定 IP）</label>
+    <div class="row"><input id="bind-ip" inputmode="decimal" autocomplete="off"><button type="submit">绑定</button><button type="button" id="unbind">解除绑定</button></div>
+    <p class="muted" id="bind-state"></p>
+    <p class="muted">会写入路由器设置。设备重新连接 Wifi 后才会使用新的 IP。</p>
+  </form>
+  <p id="edit-message" role="status"></p>
+</dialog>
+<dialog id="fw-dialog" aria-labelledby="fw-title">
+  <div class="head"><h2 id="fw-title"></h2><span class="spacer"></span><button type="button" class="link" id="fw-close">关闭</button></div>
+  <form id="fw-form" class="fields">
+    <label>名称<input id="fw-name" maxlength="30" autocomplete="off" required></label>
+    <label>分组（可不填）<input id="fw-group" maxlength="20" list="fw-groups" autocomplete="off"></label>
+    <label>协议<select id="fw-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP+UDP</option></select></label>
+    <label>外部端口<input id="fw-external" placeholder="8080 或 8000-8010" autocomplete="off" required></label>
+    <label>内部 IP<input id="fw-ip" list="fw-devices" autocomplete="off" required></label>
+    <label>内部端口<input id="fw-port" inputmode="numeric" autocomplete="off"></label>
+    <p class="muted wide" id="fw-times"></p>
+    <p class="wide" id="fw-error" role="status"></p>
+    <div class="row wide"><button type="submit" id="fw-save">保存到路由器</button></div>
+  </form>
+  <datalist id="fw-groups"></datalist>
+  <datalist id="fw-devices"></datalist>
+</dialog>
 <div id="tip" hidden></div>
 <script src="app.js"></script>
+<script src="forwards.js"></script>
 </body>
 </html>

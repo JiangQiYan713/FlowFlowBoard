@@ -13,6 +13,13 @@
  *         devices: [{ mac, name, ip, link, down, up }]
  *       }                             只含在线设备；down/up 为 null 表示取不到，不要填 0
  *                                     登录过期时抛出 AuthError，由采集器重新登录
+ *   async bindings()                  读取静态 DHCP 绑定，返回 [{ mac, ip }]；不支持时返回 null
+ *   async bind({ mac, ip, name })     新增或修改一条绑定；失败时抛出带原因的 Error
+ *   async unbind(mac)                 解除一条绑定
+ *   async forwards()                  读取端口转发，返回 { list, dmz }；不支持时返回 null。规则格式见 forwards.js
+ *   async addForward(rule)            新建一条；失败时抛出带原因的 Error
+ *   async removeForward(rule)         删除一条
+ *   async applyForwards()             让修改生效；不需要时留空
  *   async diagnostics()               返回原始响应，供排查固件差异
  */
 const DRIVERS = {

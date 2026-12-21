@@ -11,6 +11,7 @@ const { loadOrCreate, lanAddresses } = require('./cert');
 const { createDriver } = require('./drivers');
 const { Store, RANGES } = require('./store');
 const { Collector } = require('./collector');
+const { Forwards } = require('./forwards');
 const { Updater, RESTART_CODE } = require('./updater');
 
 const { version } = require('../package.json');
@@ -29,6 +30,7 @@ const HELP = [
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/forwards.js': ['forwards.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
@@ -66,7 +68,7 @@ class Sessions {
   }
 }
 
-function createApp(cfg, collector, store) {
+function createApp(cfg, collector, store, forwards) {
   const sessions = new Sessions(cfg);
   // 路由器密码改变后，旧密码登录的网页全部失效
   collector.onPasswordChange = () => sessions.clear();
@@ -155,6 +157,8 @@ function createApp(cfg, collector, store) {
         now: Date.now(),
         latest: collector.latest,
         today: store.today(),
+        aliases: store.aliases,
+        bindings: collector.bindings,
       });
     }
     if (route === 'GET /api/history') {
@@ -168,6 +172,37 @@ function createApp(cfg, collector, store) {
       return send(req, res, 200, JSON.stringify({ version, driver: cfg.router.driver, raw }, null, 2), undefined, {
         'Content-Disposition': 'attachment; filename="flowflowboard-diagnostics.json"',
       });
+    }
+    if (route === 'POST /api/rename' || route === 'POST /api/bind') {
+      const body = await readJson(req);
+      const mac = String(body.mac);
+      if (!Object.prototype.hasOwnProperty.call(store.devices, mac)) return send(req, res, 404, { error: '找不到这台设备' });
+      if (url.pathname === '/api/rename') {
+        const alias = String(body.alias || '').trim();
+        if (alias.length > 40) return send(req, res, 400, { error: '名称最多 40 个字' });
+        store.rename(mac, alias);
+      } else {
+        try { await collector.setBinding(mac, String(body.ip || '').trim()); } catch (e) { return send(req, res, 400, { error: e.message }); }
+      }
+      return send(req, res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/forwards' || url.pathname.startsWith('/api/forwards/')) {
+      let result;
+      try {
+        if (route === 'GET /api/forwards') {
+          result = await forwards.list();
+        } else if (route === 'POST /api/forwards/save') {
+          const body = await readJson(req);
+          result = await forwards.put(String(body.id || ''), body);
+        } else if (route === 'POST /api/forwards/delete') {
+          result = await forwards.remove(String((await readJson(req)).id || ''));
+        } else {
+          return send(req, res, 404, { error: '接口不存在' });
+        }
+      } catch (e) {
+        return send(req, res, 400, { error: e.message });
+      }
+      return send(req, res, 200, result);
     }
     if (route === 'POST /api/logout') {
       sessions.delete(id);
@@ -236,9 +271,12 @@ function main() {
   const driver = createDriver(cfg.router);
   const store = new Store(cfg);
   const collector = new Collector(cfg, driver, store, log);
+  const forwards = new Forwards(cfg, collector, log);
+  // 定期对照，记录在小米后台新建或修改的规则
+  collector.onSlowTick = () => forwards.list().catch((e) => log(`读取端口转发失败：${e.message}`));
   const updater = new Updater(cfg, version, log);
   const pair = loadOrCreate(cfg);
-  const tlsServer = https.createServer({ cert: pair.cert, key: pair.key, minVersion: 'TLSv1.2' }, createApp(cfg, collector, store));
+  const tlsServer = https.createServer({ cert: pair.cert, key: pair.key, minVersion: 'TLSv1.2' }, createApp(cfg, collector, store, forwards));
   tlsServer.on('tlsClientError', (e, socket) => socket.destroy());
 
   let stopping = false;

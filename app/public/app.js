@@ -9,6 +9,7 @@ const ui = {
   unit: pref('unit', 'byte', ['byte', 'bit']),
   view: pref('view', 'chart', ['chart', 'table']),
   sort: pref('sort', 'traffic', ['traffic', 'name']),
+  tab: pref('tab', 'traffic', ['traffic', 'forward']),
   offline: pref('offline', '0', ['0', '1']),
 };
 let state = null;
@@ -171,14 +172,21 @@ function el(tag, cls = '', text) {
   return node;
 }
 const cards = new Map();
+function editButton(mac) {
+  const b = el('button', 'link', '编辑');
+  b.type = 'button';
+  b.dataset.mac = mac;
+  b.addEventListener('click', () => openEdit(mac));
+  return b;
+}
 function card(mac) {
   let c = cards.get(mac);
   if (c) return c;
   const root = el('article', 'card');
   const title = el('div', 'title');
-  c = { root, name: el('h3'), meta: el('span', 'meta'), now: el('div', 'now'), box: el('div', 'chart') };
-  title.append(c.name, c.meta);
-  root.append(title, c.now, c.box);
+  c = { root, name: el('h3'), meta: el('span', 'meta'), edit: editButton(mac), original: el('div', 'original'), now: el('div', 'now'), box: el('div', 'chart') };
+  title.append(c.name, c.meta, c.edit);
+  root.append(title, c.original, c.now, c.box);
   watch(c.box);
   cards.set(mac, c);
   return c;
@@ -187,6 +195,8 @@ const stats = (list) => {
   const v = list.filter((x) => x !== null);
   return v.length ? { avg: v.reduce((a, b) => a + b, 0) / v.length, sum: v.reduce((a, b) => a + b, 0), max: Math.max(...v) } : { avg: null, sum: 0, max: null };
 };
+
+const fixedText = (x) => (!x.bound ? '' : x.bound === x.ip ? '（固定）' : `（待改为 ${x.bound}）`);
 
 function deviceList() {
   const live = new Map((state.state === 'ok' && state.latest ? state.latest.devices : []).map((d) => [d.mac, d]));
@@ -198,7 +208,10 @@ function deviceList() {
     const info = now || past.info || {};
     const d = stats(past.d);
     const u = stats(past.u);
-    return { mac, now, d, u, series: past, name: info.name || mac, ip: info.ip || '', link: info.link || '', weight: d.sum + u.sum };
+    const original = info.name || mac;
+    const alias = state.aliases[mac];
+    const bound = (state.bindings || {})[mac] || '';
+    return { mac, now, d, u, series: past, original, name: alias || original, renamed: !!alias && alias !== original, bound, ip: info.ip || '', link: info.link || '', weight: d.sum + u.sum };
   }).filter((x) => x.now || ui.offline === '1');
   const byName = (a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.mac.localeCompare(b.mac);
   return list.sort((a, b) => !!b.now - !!a.now || (ui.sort === 'traffic' && b.weight - a.weight) || byName(a, b));
@@ -220,6 +233,7 @@ function renderState() {
 function render() {
   if (!state || !history) return;
   renderState();
+  if (ui.tab !== 'traffic') return;
   drawChart($('total-chart'), history, history.wan, 260, '总流量');
   const list = deviceList();
   const table = ui.view === 'table';
@@ -228,12 +242,19 @@ function render() {
   $('empty').hidden = list.length > 0;
   $('empty').textContent = state.state === 'ok' ? '当前没有在线设备。' : '连接路由器后，这里会显示在线设备。';
   if (table) {
+    const focused = $('rows').contains(document.activeElement) ? document.activeElement.dataset.mac : null;
     $('rows').replaceChildren(...list.map((x) => {
       const tr = el('tr');
-      tr.append(el('td', '', x.name), el('td', '', x.ip), el('td', '', x.now ? x.link : '离线'),
+      const name = el('td', '', x.name);
+      if (x.renamed) name.append(el('div', 'original', `原名 ${x.original}`));
+      tr.append(name, el('td', '', x.ip + fixedText(x)), el('td', '', x.now ? x.link : '离线'),
         ...[x.now ? speed(x.now.down) : '–', x.now ? speed(x.now.up) : '–', speed(x.d.avg), speed(x.u.avg), speed(x.d.max), speed(x.u.max)].map((v) => el('td', 'n', v)));
+      const last = el('td', 'n');
+      last.append(editButton(x.mac));
+      tr.append(last);
       return tr;
     }));
+    if (focused) [...$('rows').querySelectorAll('button')].find((b) => b.dataset.mac === focused)?.focus();
     return;
   }
   const shown = list.map((x) => {
@@ -241,7 +262,10 @@ function render() {
     c.root.classList.toggle('off', !x.now);
     c.name.textContent = x.name;
     c.name.title = `${x.name}（${x.mac}）`;
-    c.meta.textContent = [x.now ? x.link : '离线', x.ip].filter(Boolean).join(' · ');
+    c.original.textContent = x.renamed ? `原名 ${x.original}` : '';
+    c.original.hidden = !x.renamed;
+    c.edit.setAttribute('aria-label', `编辑 ${x.name}`);
+    c.meta.textContent = [x.now ? x.link : '离线', x.ip].filter(Boolean).join(' · ') + fixedText(x);
     const part = (cls, name, v) => { const n = el('span'); n.append(el('i', cls), `${name} ${v}`); return n; };
     c.now.replaceChildren(part('down', '下行', x.now ? speed(x.now.down) : '–'), part('up', '上行', x.now ? speed(x.now.up) : '–'));
     return c;
@@ -253,6 +277,60 @@ function render() {
   list.forEach((x, i) => drawChart(shown[i].box, history, x.series, 130, x.name));
 }
 
+/* ---------- 编辑设备 ---------- */
+let editing = null;
+function fillEdit(resetInputs) {
+  const info = (state.latest && state.latest.devices.find((d) => d.mac === editing)) || (history.dev[editing] || {}).info || {};
+  const original = info.name || editing;
+  const bound = (state.bindings || {})[editing] || '';
+  $('edit-title').textContent = state.aliases[editing] || original;
+  $('edit-info').textContent = `原名 ${original} · ${editing} · 当前 IP ${info.ip || '未知'}`;
+  $('alias').placeholder = original;
+  $('alias-reset').disabled = !state.aliases[editing];
+  $('unbind').disabled = !bound;
+  $('bind-state').textContent = !state.bindings ? '暂时读不到路由器的绑定信息。' : bound ? `已绑定 ${bound}。` : '还没有绑定。';
+  if (resetInputs) {
+    $('alias').value = state.aliases[editing] || '';
+    $('bind-ip').value = bound || info.ip || '';
+  }
+}
+function openEdit(mac) {
+  editing = mac;
+  fillEdit(true);
+  $('edit-message').textContent = '';
+  $('edit').showModal();
+}
+async function submitEdit(path, body, done) {
+  const mac = editing;
+  const message = $('edit-message');
+  const buttons = [...$('edit').querySelectorAll('form button')];
+  buttons.forEach((b) => { b.disabled = true; });
+  message.className = 'muted';
+  message.textContent = '正在保存...';
+  let error = '';
+  try {
+    await api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mac, ...body }) });
+  } catch (e) {
+    error = e.status ? e.message : '无法连接面板服务';
+  }
+  await refresh();
+  buttons.forEach((b) => { b.disabled = false; });
+  if (!state || !history || editing !== mac) return;
+  fillEdit(!error);
+  message.className = error ? 'error' : 'muted';
+  message.textContent = error || done;
+}
+$('rename-form').addEventListener('submit', (e) => { e.preventDefault(); submitEdit('rename', { alias: $('alias').value }, '名称已保存'); });
+$('alias-reset').addEventListener('click', () => submitEdit('rename', { alias: '' }, '已恢复原名'));
+$('bind-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const ip = $('bind-ip').value.trim();
+  if (!ip) { $('edit-message').className = 'error'; $('edit-message').textContent = '请输入 IP 地址'; return; }
+  submitEdit('bind', { ip }, `已绑定 ${ip}，设备重新连接后生效`);
+});
+$('unbind').addEventListener('click', () => submitEdit('bind', { ip: '' }, '已解除绑定'));
+$('edit-close').addEventListener('click', () => $('edit').close());
+
 async function api(path, options) {
   const res = await fetch(`api/${path}`, options);
   const data = await res.json().catch(() => ({}));
@@ -263,6 +341,9 @@ function showLogin(message = '') {
   epoch++;
   clearTimeout(timer);
   clearHover();
+  $('edit').close();
+  $('fw-dialog').close();
+  fw.data = null;
   $('board').hidden = true;
   $('login').hidden = false;
   $('login-error').textContent = message;
@@ -287,6 +368,7 @@ async function refresh() {
     $('login').hidden = true;
     $('board').hidden = false;
     render();
+    if (ui.tab === 'forward' && !fw.data && !fw.error) loadForwards();
   } catch (e) {
     if (mine !== epoch) return;
     if (e.status === 401) return showLogin();
@@ -325,11 +407,17 @@ $('logout').addEventListener('click', async () => {
   showLogin();
 });
 
+function showTab() {
+  clearHover();
+  $('tab-traffic').hidden = ui.tab !== 'traffic';
+  $('tab-forward').hidden = ui.tab !== 'forward';
+  if (ui.tab === 'forward' && state) { renderForwards(); loadForwards(); } else render();
+}
 function save(key, value) {
   ui[key] = value;
   localStorage.setItem('ffb.' + key, value);
 }
-for (const key of ['range', 'unit', 'view']) {
+for (const key of ['range', 'unit', 'view', 'tab']) {
   const group = $(key);
   const mark = () => { for (const b of group.children) b.setAttribute('aria-pressed', String(b.dataset.v === ui[key])); };
   mark();
@@ -337,7 +425,9 @@ for (const key of ['range', 'unit', 'view']) {
     if (!e.target.dataset.v) return;
     save(key, e.target.dataset.v);
     mark();
-    if (key === 'range') refresh(); else render();
+    if (key === 'tab') showTab();
+    else if (key === 'range') refresh();
+    else render();
   });
 }
 $('sort').value = ui.sort;
@@ -347,4 +437,5 @@ $('offline').addEventListener('change', (e) => { save('offline', e.target.checke
 let resizing = 0;
 addEventListener('resize', () => { cancelAnimationFrame(resizing); resizing = requestAnimationFrame(() => { if (!$('board').hidden) render(); }); });
 watch($('total-chart'));
-refresh();
+// 等 forwards.js 加载后再启动
+addEventListener('DOMContentLoaded', () => { showTab(); refresh(); });

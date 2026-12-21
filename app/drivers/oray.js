@@ -19,6 +19,13 @@ class OrayDriver {
   matches() { return false; }
   async login() { throw new Error(NOT_READY); }
   async sample() { throw new Error(NOT_READY); }
+  async bindings() { return null; }
+  async bind() { throw new Error(NOT_READY); }
+  async unbind() { throw new Error(NOT_READY); }
+  async forwards() { return null; }
+  async addForward() { throw new Error(NOT_READY); }
+  async removeForward() { throw new Error(NOT_READY); }
+  async applyForwards() { throw new Error(NOT_READY); }
   async diagnostics() { throw new Error(NOT_READY); }
 }
 

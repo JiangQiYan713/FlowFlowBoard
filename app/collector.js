@@ -1,9 +1,11 @@
 'use strict';
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const { AuthError } = require('./drivers/errors');
 
 const MAX_BACKOFF = 30e3;
+const BINDINGS_EVERY = 5 * 60e3;
 
 class Collector {
   constructor(cfg, driver, store, log) {
@@ -16,10 +18,13 @@ class Collector {
     this.state = 'setup';
     this.message = '';
     this.latest = null;
+    this.bindings = null;
+    this.bindingsAt = 0;
     this.failures = 0;
     this.timer = null;
     this.run = 0;
     this.onPasswordChange = () => {};
+    this.onSlowTick = async () => {};
     try {
       const saved = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (saved.driver === this.driverName) {
@@ -58,6 +63,45 @@ class Collector {
     return true;
   }
 
+  async readBindings() {
+    const list = await this.driver.bindings();
+    this.bindings = list && Object.fromEntries(list.map((b) => [b.mac, b.ip]));
+    return this.bindings;
+  }
+
+  // 修改路由器的静态 DHCP；ip 为空表示解除绑定。完成后重新读取，确认路由器确实已保存
+  async setBinding(mac, ip) {
+    if (this.state !== 'ok') throw new Error('路由器未连接，暂时无法修改');
+    const current = await this.readBindings();
+    if (!current) throw new Error('当前路由器不支持修改静态 DHCP');
+    if (ip) {
+      this.checkAddress(mac, ip, current);
+      if (current[mac] !== ip) await this.driver.bind({ mac, ip, name: this.store.devices[mac].name });
+    } else if (current[mac]) {
+      await this.driver.unbind(mac);
+    }
+    const saved = (await this.readBindings())[mac] || '';
+    if (saved !== ip) throw new Error(`路由器没有保存这项修改，当前绑定：${saved || '无'}`);
+    this.log(`静态 DHCP：${mac} ${ip ? `已绑定 ${ip}` : '已解除绑定'}`);
+  }
+
+  checkAddress(mac, ip, current) {
+    if (!net.isIPv4(ip)) throw new Error('请输入正确的 IP 地址，例如 192.168.31.50');
+    const router = this.driver.host;
+    const last = Number(ip.split('.')[3]);
+    if (net.isIPv4(router)) {
+      const prefix = router.slice(0, router.lastIndexOf('.') + 1);
+      if (!ip.startsWith(prefix)) throw new Error(`IP 必须以 ${prefix} 开头`);
+      if (ip === router) throw new Error('这个 IP 是路由器自己的地址');
+    }
+    if (last === 0 || last === 255) throw new Error('IP 的最后一段必须是 1-254');
+    const nameOf = (m) => this.store.aliases[m] || (this.store.devices[m] || {}).name || m;
+    const bound = Object.keys(current).find((m) => m !== mac && current[m] === ip);
+    if (bound) throw new Error(`这个 IP 已绑定给 ${nameOf(bound)}`);
+    const user = this.latest.devices.find((d) => d.mac !== mac && d.ip === ip);
+    if (user) throw new Error(`这个 IP 正被 ${nameOf(user.mac)} 使用`);
+  }
+
   start(loggedIn = false) {
     clearTimeout(this.timer);
     if (!this.credential) return;
@@ -89,6 +133,13 @@ class Collector {
       this.store.add(sample, this.latest.t);
       this.failures = 0;
       this.setState('ok');
+      if (Date.now() - this.bindingsAt > BINDINGS_EVERY) {
+        this.bindingsAt = Date.now();
+        // 读不到绑定信息不影响流量采集
+        await this.readBindings().catch((e) => this.log(`读取静态 DHCP 失败：${e.message}`));
+        await this.onSlowTick();
+        if (run !== this.run) return;
+      }
     } catch (e) {
       if (run !== this.run) return;
       this.failures++;
