@@ -6,7 +6,7 @@ const KEY = 'a2ffa5c9be07488bbb04a3a47d3c5f6a';
 
 const NAMES = ['客厅电视', 'iPhone-15', '办公台式机', 'NAS', '小米手环网关', 'iPad', '<img src=x onerror=alert(1)>', '扫地机器人'];
 
-function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noDev = false } = {}) {
+function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noDev = false, forwardApi = 'xqsystem' } = {}) {
   const state = { password, logins: 0, attempts: 0, token: null, lists: 0, dmz: false, applied: 0, failAdds: 0, forwards: [
     { name: '网页', proto: 1, srcport: 8443, destip: '192.168.31.13', destport: '443', ftype: 1 },
     { name: '我的世界', proto: 3, srcport: 25565, destip: '192.168.31.12', destport: '25565', ftype: 1 },
@@ -62,14 +62,14 @@ function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noD
       }
       const form = new URLSearchParams(body);
       const first = (r) => (r.srcport.f || r.srcport);
-      if (m[2].startsWith('xqnetwork/portforward')) return json({ code: 0, status: state.dmz ? 2 : 1, list: state.forwards });
-      if (m[2] === 'xqnetwork/redirect_apply') { state.applied++; return json({ code: 0 }); }
-      if (m[2] === 'xqnetwork/delete_redirect') {
+      if (m[2].startsWith(`${forwardApi}/portforward`)) return json({ code: 0, status: state.dmz ? 2 : 1, list: state.forwards });
+      if (m[2] === `${forwardApi}/redirect_apply`) { state.applied++; return json({ code: 0 }); }
+      if (m[2] === `${forwardApi}/delete_redirect`) {
         const port = Number(form.get('port')) || 0;
         state.forwards = port ? state.forwards.filter((r) => first(r) !== port || r.proto !== Number(form.get('proto'))) : [];
         return json({ code: 0 });
       }
-      if (/^xqnetwork\/add_(range_)?redirect$/.test(m[2])) {
+      if ([`${forwardApi}/add_redirect`, `${forwardApi}/add_range_redirect`].includes(m[2])) {
         if (state.failAdds > 0) { state.failAdds--; return json({ code: 1537, msg: '模拟的参数错误' }); }
         const base = { name: form.get('name'), proto: Number(form.get('proto')), destip: form.get('ip') };
         state.forwards.push(m[2].includes('range') ? { ...base, ftype: 2, srcport: { f: Number(form.get('fport')), t: Number(form.get('tport')) } }
@@ -81,7 +81,9 @@ function createMock({ password = 'router-pass', mode = 1, zeroSpeed = false, noD
         state.lists++;
         return json({ code: 0, list: NAMES.map((n, i) => ({ mac: mac(i), name: n, online: 1, isap: 0, type: i % 3, ip: [{ ip: `192.168.31.${10 + i}`, active: 1 }], statistics: { downspeed: row(i).downspeed, upspeed: row(i).upspeed, online: '100' } })) });
       }
-      return json({ code: 404 });
+      // 真实固件对未注册的接口返回 404 网页
+      res.statusCode = 404;
+      return res.end('<html><h1>404 Not Found</h1></html>');
     });
   });
   return { server, state };

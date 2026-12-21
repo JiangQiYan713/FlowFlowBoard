@@ -8,8 +8,8 @@ const { Forwards } = require('../app/forwards');
 const Xiaomi = require('../app/drivers/xiaomi');
 const { createMock } = require('../scripts/mock-router');
 
-async function setup(t) {
-  const { server, state } = createMock();
+async function setup(t, options) {
+  const { server, state } = createMock(options);
   const port = await new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
   const driver = new Xiaomi({ host: `127.0.0.1:${port}` });
   t.after(() => { driver.agent.destroy(); server.close(); });
@@ -109,4 +109,16 @@ test('识别在小米后台做的改动，删除重建后保留分组', async (t
   state.forwards.push({ ...web, destip: '192.168.31.20' });
   const back = by(await fw.list(), 'tcp-8443');
   assert.ok(back.group === '家里' && back.updated && back.ip === '192.168.31.20');
+});
+
+test('新旧固件的接口路径都能识别，两者都没有时说明原因', async (t) => {
+  for (const forwardApi of ['xqsystem', 'xqnetwork']) {
+    const { fw } = await setup(t, { forwardApi });
+    await fw.put('', input({ external: '9200-9210' }));
+    await fw.put('tcp-9200', input({ external: '9200' }));
+    assert.strictEqual((await fw.remove('tcp-9200')).list.length, 3);
+    assert.strictEqual(fw.driver.forwardApi, forwardApi);
+  }
+  const { fw } = await setup(t, { forwardApi: 'none' });
+  await assert.rejects(fw.list(), /没有端口转发接口/);
 });

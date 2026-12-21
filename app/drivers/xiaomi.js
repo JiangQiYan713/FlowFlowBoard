@@ -8,6 +8,8 @@ const DEFAULT_KEY = 'a2ffa5c9be07488bbb04a3a47d3c5f6a';
 const DEVICE_LIST_EVERY = 5;
 const LINKS = { 0: '有线', 1: '2.4G', 2: '5G', 3: '访客' };
 
+// 端口转发接口：BE 系列等新固件在 xqsystem 下，旧固件在 xqnetwork 下，参数相同
+const FORWARD_APIS = ['xqsystem', 'xqnetwork'];
 const PROTOS = { 1: 'tcp', 2: 'udp', 3: 'both' };
 const PROTO_IDS = { tcp: 1, udp: 2, both: 3 };
 
@@ -28,6 +30,7 @@ class XiaomiDriver {
     this.agent = new http.Agent({ keepAlive: true, maxSockets: 2 });
     this.clientId = crypto.randomBytes(6).toString('hex').match(/../g).join(':');
     this.token = null;
+    this.forwardApi = null;
     this.tick = 0;
     this.list = [];
     this.meters = new Map();
@@ -68,7 +71,7 @@ class XiaomiDriver {
       data = JSON.parse(text);
     } catch {
       if (status === 401 || status === 403) throw new AuthError('路由器登录已过期');
-      throw new Error(`路由器返回了无法识别的内容（HTTP ${status}），请确认 router.host 是小米路由器地址`);
+      throw Object.assign(new Error(`路由器返回了无法识别的内容（HTTP ${status}），请确认 router.host 是小米路由器地址`), { status });
     }
     return data;
   }
@@ -114,7 +117,11 @@ class XiaomiDriver {
 
   async api(path, form) {
     if (!this.token) throw new AuthError('尚未登录路由器');
-    const data = await this.json(`/;stok=${this.token}/api/${path}`, form);
+    const data = await this.json(`/;stok=${this.token}/api/${path}`, form).catch((e) => {
+      // 已经登录成功，说明地址没错，是这款固件没有该接口
+      if (e.status === 404) throw Object.assign(new Error(`路由器固件没有接口 ${path.split('?')[0]}（HTTP 404）`), { status: 404 });
+      throw e;
+    });
     const code = Number(data.code);
     if (code === 401) {
       this.token = null;
@@ -204,7 +211,17 @@ class XiaomiDriver {
   }
 
   async forwards() {
-    const data = await this.api('xqnetwork/portforward?ftype=0');
+    let data;
+    for (const base of this.forwardApi ? [this.forwardApi] : FORWARD_APIS) {
+      try {
+        data = await this.api(`${base}/portforward?ftype=0`);
+        this.forwardApi = base;
+        break;
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
+    }
+    if (!data) throw new Error('这款路由器固件没有端口转发接口');
     const list = [];
     for (const f of Array.isArray(data.list) ? data.list : []) {
       const range = f.srcport && typeof f.srcport === 'object';
@@ -218,18 +235,23 @@ class XiaomiDriver {
 
   async addForward(r) {
     const common = { name: r.name, proto: PROTO_IDS[r.proto], ip: r.ip };
-    if (r.port === null) await this.api('xqnetwork/add_range_redirect', { ...common, fport: r.from, tport: r.to });
-    else await this.api('xqnetwork/add_redirect', { ...common, sport: r.from, dport: r.port });
+    if (r.port === null) await this.api(`${this.forwardApi}/add_range_redirect`, { ...common, fport: r.from, tport: r.to });
+    else await this.api(`${this.forwardApi}/add_redirect`, { ...common, sport: r.from, dport: r.port });
   }
 
   async removeForward(r) {
     // 固件在端口为 0 或缺失时会删除全部规则，必须先确认端口有效
     if (!Number.isInteger(r.from) || r.from < 1 || !PROTO_IDS[r.proto]) throw new Error('规则端口无效，已取消删除');
-    await this.api('xqnetwork/delete_redirect', { port: r.from, proto: PROTO_IDS[r.proto] });
+    await this.api(`${this.forwardApi}/delete_redirect`, { port: r.from, proto: PROTO_IDS[r.proto] });
   }
 
   async applyForwards() {
-    await this.api('xqnetwork/redirect_apply');
+    try {
+      await this.api(`${this.forwardApi}/redirect_apply`);
+    } catch (e) {
+      // 新固件在增删时已自动生效，没有这个接口也不影响
+      if (e.status !== 404) throw e;
+    }
   }
 
   async diagnostics() {
@@ -237,7 +259,7 @@ class XiaomiDriver {
       status: await this.api('misystem/status'),
       devicelist: await this.api('misystem/devicelist?mlo=1'),
       macbind: await this.api('xqnetwork/macbind_info').catch((e) => e.message),
-      portforward: await this.api('xqnetwork/portforward?ftype=0').catch((e) => e.message),
+      portforward: await this.api(`${this.forwardApi || FORWARD_APIS[0]}/portforward?ftype=0`).catch((e) => e.message),
     };
   }
 }
