@@ -230,9 +230,26 @@ function renderState() {
   $('online').textContent = live ? `${live.devices.length} 台` : '–';
 }
 
+function remaining(ms) {
+  const min = Math.max(1, Math.ceil(ms / 60e3));
+  const [d, h, m] = [Math.floor(min / 1440), Math.floor(min / 60) % 24, min % 60];
+  if (d) return `${d} 天${h ? ` ${h} 小时` : ''}`;
+  if (h) return `${h} 小时${m ? ` ${m} 分钟` : ''}`;
+  return `${m} 分钟`;
+}
+function renderSession() {
+  const s = state.session;
+  const until = (t) => `${stamp(t)}（剩余 ${remaining(t - state.now)}）`;
+  const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  set('session-ip', `当前 IP：${s.ip}`);
+  set('session-login', `此浏览器自动登录至：${until(s.expires)}`);
+  set('session-trust', s.trustedUntil ? `此 IP 免密至：${until(s.trustedUntil)}`
+    : s.trustIpHours ? '此 IP 免密：未生效，下次用密码登录后开始计时' : '此 IP 免密：已关闭');
+}
 function render() {
   if (!state || !history) return;
   renderState();
+  renderSession();
   if (ui.tab !== 'traffic') return;
   drawChart($('total-chart'), history, history.wan, 260, '总流量');
   const list = deviceList();

@@ -38,6 +38,7 @@ header, .controls, .head { display: flex; align-items: center; gap: 8px 14px; fl
 #status::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--warn); }
 #status.ok::before { background: var(--good); }
 #status.bad::before { background: var(--bad); }
+#session { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 6px 0 0; font-size: 13px; }
 header a, .link { background: none; border: 0; padding: 0; color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--surface); }
 .seg button { border: 0; background: none; padding: 5px 12px; color: var(--ink-2); cursor: pointer; }

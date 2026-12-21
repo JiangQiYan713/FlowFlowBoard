@@ -54,6 +54,7 @@ class Sessions {
   }
   static key(id) { return crypto.createHash('sha256').update(id).digest('hex'); }
   has(id) { return this.map.get(Sessions.key(id)) > Date.now(); }
+  expires(id) { return this.map.get(Sessions.key(id)); }
   create(expires) {
     const id = crypto.randomBytes(24).toString('base64url');
     this.map.set(Sessions.key(id), expires);
@@ -171,6 +172,12 @@ function createApp(cfg, collector, store, forwards) {
         message: collector.message,
         sampleSeconds: cfg.sampleSeconds,
         now: Date.now(),
+        session: {
+          ip: clientIp(req),
+          expires: sessions.expires(id),
+          trustIpHours: cfg.trustIpHours,
+          trustedUntil: cfg.trustIpHours ? sessions.trustedUntil(clientIp(req)) : 0,
+        },
         latest: collector.latest,
         today: store.today(),
         aliases: store.aliases,

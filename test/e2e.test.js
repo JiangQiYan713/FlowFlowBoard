@@ -138,6 +138,11 @@ test('同一 IP 登录后免密', { timeout: 40e3 }, async (t) => {
   const [, cookie, age] = /^(ffb_session=[\w-]+);.*Max-Age=(\d+); HttpOnly; Secure; SameSite=Strict$/.exec(res.headers['set-cookie'][0]);
   assert.ok(age > 86000 && age <= 86400);
   assert.strictEqual((await state({ cookie })).headers['set-cookie'], undefined);
+  // 会话信息：由免密换来的会话与免密同时到期
+  const { session, now } = res.json();
+  assert.strictEqual(session.ip, '127.0.0.1');
+  assert.strictEqual(session.expires, session.trustedUntil);
+  assert.ok(session.trustedUntil > now + 86000e3 && session.trustedUntil <= now + 86400e3);
   assert.strictEqual((await call(cfg.port, 'GET', '/api/history', { cookie })).status, 200);
   // 没有会话时其他接口仍然拒绝；其他 IP 不受影响
   for (const [m, u] of [['GET', '/api/history'], ['POST', '/api/forwards/delete'], ['POST', '/api/rename'], ['POST', '/api/logout']]) assert.strictEqual((await call(cfg.port, m, u)).status, 401);
@@ -160,6 +165,10 @@ test('同一 IP 登录后免密', { timeout: 40e3 }, async (t) => {
   assert.strictEqual((await login('changed')).status, 200);
   await restart({ trustIpHours: 0 });
   assert.strictEqual((await state()).status, 401);
+  const again = await login('changed');
+  const off = (await state({ cookie: again.headers['set-cookie'][0].split(';')[0] })).json();
+  assert.ok(off.session.expires > off.now + 29.9 * 86400e3);
+  assert.deepStrictEqual([off.session.trustIpHours, off.session.trustedUntil], [0, 0]);
 });
 
 test('setpw 保存密码并自动登录', { timeout: 40e3 }, async (t) => {
