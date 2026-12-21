@@ -6,7 +6,7 @@ const https = require('https');
 const net = require('net');
 const path = require('path');
 const zlib = require('zlib');
-const { load } = require('./config');
+const { load, fill, describe } = require('./config');
 const { loadOrCreate, lanAddresses } = require('./cert');
 const { createDriver } = require('./drivers');
 const { Store, RANGES } = require('./store');
@@ -16,12 +16,12 @@ const { Updater, RESTART_CODE } = require('./updater');
 
 const { version } = require('../package.json');
 const COOKIE = 'ffb_session';
-const SESSION_MS = 30 * 86400e3;
 const FAIL_WINDOW = 10 * 60e3;
 const FAIL_LIMIT = 5;
 const LISTEN_RETRY = 10e3;
 const HELP = [
   'setpassword <密码> - 保存路由器管理密码并自动登录（简写 setpw）',
+  'config - 列出所有配置项、当前值和说明',
   'update - 检查更新',
   'update confirm - 下载并安装更新，然后自动重启',
   'stop - 安全关闭服务并停止进程',
@@ -138,8 +138,9 @@ function createApp(cfg, collector, store, forwards) {
     }
     if (!ok) return send(req, res, 401, { error: '密码不正确' });
     failures.delete(ip);
+    const expires = now + cfg.browserDays * 86400e3;
     if (cfg.trustIpHours) sessions.trust(ip, now + cfg.trustIpHours * 3600e3);
-    return send(req, res, 200, { ok: true }, undefined, sessionCookie(sessions.create(now + SESSION_MS), now + SESSION_MS));
+    return send(req, res, 200, { ok: true }, undefined, sessionCookie(sessions.create(expires), expires));
   }
 
   async function handle(req, res) {
@@ -290,6 +291,12 @@ async function printAddresses(cfg, host) {
 
 function main() {
   const cfg = load();
+  try {
+    const added = fill();
+    if (added.length) log(`已在 config.json 补上缺少的配置项：${added.join('、')}。输入 config 查看说明`);
+  } catch (e) {
+    log(`[WARN] 无法补全 config.json，缺少的配置项按默认值运行：${e.message}`);
+  }
   fs.mkdirSync(cfg.dataDir, { recursive: true });
   const driver = createDriver(cfg.router);
   const store = new Store(cfg);
@@ -366,6 +373,10 @@ function main() {
     if (/^(stop|exit|quit)$/.test(cmd)) stop();
     else if (/^(setpassword|setpw)$/i.test(word)) await setPassword(rest);
     else if (cmd === 'help') for (const h of HELP) log(h);
+    else if (cmd === 'config') {
+      log('配置文件 config.json，修改后重启生效：');
+      for (const d of describe()) log(d);
+    }
     else if (cmd === 'update') await updater.check();
     else if (cmd === 'update confirm') { if (await updater.install()) stop(RESTART_CODE); }
     // 不回显参数，以免把输错命令时附带的密码写进日志

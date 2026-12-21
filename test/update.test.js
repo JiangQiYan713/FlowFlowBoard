@@ -90,7 +90,9 @@ test('只监听指定 IP；update 检查；update confirm 更新并重启', { ti
   app.child.stdin.write('update confirm\r\n');
   await app.wait('v9.9.9 启动成功');
   assert.strictEqual(version(app.root), '9.9.9');
-  assert.strictEqual(fs.readFileSync(path.join(app.root, 'config.json'), 'utf8'), app.config);
+  // 用户的值不变，缺少的配置项自动补上
+  const after = JSON.parse(fs.readFileSync(path.join(app.root, 'config.json'), 'utf8'));
+  assert.deepStrictEqual({ ...after, ...JSON.parse(app.config) }, after);
   assert.ok(!fs.existsSync(path.join(app.root, 'app/obsolete.js')));
   assert.strictEqual(await connects(app.port, '127.0.0.2'), true);
   await until(() => !fs.readdirSync(path.join(app.root, 'data/update')).length, () => '清理更新目录');

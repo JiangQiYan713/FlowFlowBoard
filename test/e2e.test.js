@@ -114,7 +114,7 @@ test('完整流程', { timeout: 60e3 }, async (t) => {
 
 test('同一 IP 登录后免密', { timeout: 40e3 }, async (t) => {
   const { server, state: router } = createMock();
-  const cfg = { port: await freePort(), listen: '127.0.0.1', router: { host: `127.0.0.1:${await listen(server)}` }, sampleSeconds: 2 };
+  const cfg = { port: await freePort(), listen: '127.0.0.1', router: { host: `127.0.0.1:${await listen(server)}` }, sampleSeconds: 2, trustIpHours: 24, browserDays: 10 };
   let app = start(cfg);
   t.after(() => { app.child.kill('SIGKILL'); server.closeAllConnections?.(); server.close(); });
   await until(() => app.out.includes('启动成功'));
@@ -163,11 +163,11 @@ test('同一 IP 登录后免密', { timeout: 40e3 }, async (t) => {
   assert.strictEqual((await state()).status, 401);
   // 设为 0 时关闭，已有的记录也不再生效
   assert.strictEqual((await login('changed')).status, 200);
-  await restart({ trustIpHours: 0 });
+  await restart({ trustIpHours: undefined });
   assert.strictEqual((await state()).status, 401);
   const again = await login('changed');
   const off = (await state({ cookie: again.headers['set-cookie'][0].split(';')[0] })).json();
-  assert.ok(off.session.expires > off.now + 29.9 * 86400e3);
+  assert.ok(off.session.expires > off.now + 9.9 * 86400e3 && off.session.expires <= off.now + 10 * 86400e3);
   assert.deepStrictEqual([off.session.trustIpHours, off.session.trustedUntil], [0, 0]);
 });
 
@@ -259,4 +259,36 @@ test('stdin 关闭后继续运行；配置错误时给出提示', { timeout: 20e
   const bad = start({ port: 'abc' });
   assert.strictEqual(await bad.exit, 1);
   assert.match(bad.out, /port 必须是/);
+});
+
+test('config.json 自动补全并可在控制台查看', { timeout: 20e3 }, async () => {
+  const { fill, FIELDS, load } = require('../app/config');
+  // 部署包自带的 config.json 必须包含全部配置项，且与默认值一致
+  const shipped = JSON.parse(fs.readFileSync(path.join(__dirname, '../config.json'), 'utf8'));
+  const flat = Object.entries(shipped).flatMap(([k, v]) => (typeof v === 'object' ? Object.entries(v).map(([s, x]) => [`${k}.${s}`, x]) : [[k, v]]));
+  assert.deepStrictEqual(flat, FIELDS.map(([name, value]) => [name, value]));
+  const port = await freePort();
+  const app = start({ port, listen: ['127.0.0.1'], router: { host: '127.0.0.1:1', extra: 'x' }, trustIpHours: 24, note: '我的备注' });
+  await until(() => app.out.includes('启动成功'));
+  const file = path.join(app.dir, 'config.json');
+  const text = fs.readFileSync(file, 'utf8');
+  assert.deepStrictEqual(JSON.parse(text), { port, listen: ['127.0.0.1'], https: { certFile: '', keyFile: '' }, router: { host: '127.0.0.1:1', extra: 'x', driver: 'xiaomi' }, update: { mirror: '' }, browserDays: 30, trustIpHours: 24, sampleSeconds: 3, keepDays: 7, note: '我的备注' });
+  assert.match(app.out, /已在 config\.json 补上.*browserDays/);
+  assert.deepStrictEqual(fill(file), []);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), text);
+  app.child.stdin.write('config\r\n');
+  await until(() => app.out.includes('keepDays = 7'));
+  for (const [name] of FIELDS) assert.ok(app.out.includes(`${name} = `));
+  assert.ok(app.out.includes('trustIpHours = 24'));
+  app.child.stdin.write('stop\r\n');
+  assert.strictEqual(await app.exit, 0);
+  // 文件不存在时生成一份；格式错误时报错且不改动
+  const missing = path.join(tmp(), 'config.json');
+  assert.strictEqual(fill(missing).length, FIELDS.length);
+  assert.strictEqual(load(missing).browserDays, 30);
+  assert.strictEqual(load(missing).trustIpHours, 0);
+  fs.writeFileSync(missing, '{"port": 1,}');
+  const bad = spawn(process.execPath, [path.join(__dirname, '../app/server.js')], { env: { ...process.env, FFB_CONFIG: missing, FFB_DATA: path.dirname(missing) } });
+  assert.strictEqual(await new Promise((r) => bad.on('exit', r)), 1);
+  assert.strictEqual(fs.readFileSync(missing, 'utf8'), '{"port": 1,}');
 });

@@ -35,7 +35,7 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 
 ## 配置
 
-编辑 `config.json`，重启后生效。
+编辑 `config.json`，重启后生效。在控制台输入 `config` 可以列出所有配置项、当前值和说明。更新后新增的配置项会在启动时自动补进 `config.json`，你填过的值不会变。
 
 | 字段 | 默认值 | 说明 |
 |---|---|---|
@@ -45,7 +45,8 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 | `router.driver` | `xiaomi` | 路由器类型，见下文 |
 | `router.host` | `192.168.31.1` | 路由器地址 |
 | `update.mirror` | 空 | GitHub 下载加速地址前缀（`https://` 开头），会拼在下载链接前面 |
-| `trustIpHours` | `24` | 登录后同一 IP 免密的小时数，0-720；`0` 表示关闭，见“说明” |
+| `browserDays` | `30` | 用密码登录后，这个浏览器自动登录的天数，1-365；修改后对新的登录生效 |
+| `trustIpHours` | `0` | 登录后同一 IP 免密的小时数，0-720；`0` 表示关闭，见“说明” |
 | `sampleSeconds` | `3` | 采样间隔，2-60 秒 |
 | `keepDays` | `7` | 历史保留天数，1-60；界面最多显示 7 天 |
 
@@ -87,12 +88,13 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 | 命令 | 作用 |
 |---|---|
 | `setpassword 密码` 或 `setpw 密码` | 验证并保存路由器管理密码，以后启动自动登录路由器 |
+| `config` | 列出所有配置项、当前值和说明 |
 | `update` | 检查 GitHub 上是否有新版本 |
 | `update confirm` | 下载、校验并安装新版本，然后自动重启面板 |
 | `stop` | 安全关闭服务并停止进程 |
 | `help` | 显示命令列表 |
 
-更新不会改动 `config.json` 和 `data/`；新版本启动失败时会自动恢复旧版本。
+更新不会改动 `data/` 和 `config.json` 里已有的值；新版本启动失败时会自动恢复旧版本。
 
 `setpw` 输入的密码会显示在终端里，也可能留在 MCSM 的终端记录中，不要让别人看到。密码错误时不会覆盖原来保存的密码。
 
@@ -107,10 +109,10 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 - 设备显示“无数据”，表示路由器没有提供这台设备的流量。
 - 如果设备能列出但流量一直是 0 或“无数据”，点右上角“导出诊断”，把文件发给开发者。文件里的设备名、MAC 和 IP 网段已脱敏。
 - 修改路由器管理密码后，用 `setpw 新密码` 更新，或在网页上用新密码登录一次。之前登录的网页会全部退出。
-- 网页登录有效期 30 天，面板重启或更新后仍然有效。
-- 用密码登录后，同一 IP 在 24 小时内换浏览器或清除 Cookie 也不用再输密码。从输入密码时算起，到期不会自动延长；点“退出”或路由器密码改变后立即失效。
+- 网页登录有效期默认 30 天（`browserDays`），面板重启或更新后仍然有效。
+- 同一 IP 免密默认关闭。把 `trustIpHours` 设为例如 `24` 后，用密码登录过的 IP 在 24 小时内换浏览器或清除 Cookie 也不用再输密码。从输入密码时算起，到期不会自动延长；点“退出”或路由器密码改变后立即失效。
 - 登录后，页面顶部会显示当前 IP、此浏览器自动登录的到期时间，以及此 IP 免密的到期时间。
-- 免密按连接来源 IP 判断。如果通过 frp、反向代理等把面板开放到外网，所有访客可能显示为同一个 IP，一人登录后其他人也能免密进入，这种情况请把 `trustIpHours` 设为 `0`。
+- 免密按连接来源 IP 判断。如果通过 frp、反向代理等把面板开放到外网，所有访客可能显示为同一个 IP，一人登录后其他人也能免密进入，这种情况请保持 `0`。
 
 ## 更换路由器
 

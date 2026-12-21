@@ -12,7 +12,8 @@
   "update": {
     "mirror": ""
   },
-  "trustIpHours": 24,
+  "browserDays": 30,
+  "trustIpHours": 0,
   "sampleSeconds": 3,
   "keepDays": 7
 }
