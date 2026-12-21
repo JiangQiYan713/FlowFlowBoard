@@ -9,6 +9,9 @@
     "driver": "xiaomi",
     "host": "192.168.31.1"
   },
+  "update": {
+    "mirror": ""
+  },
   "sampleSeconds": 3,
   "keepDays": 7
 }
