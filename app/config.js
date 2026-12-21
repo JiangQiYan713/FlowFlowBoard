@@ -50,6 +50,7 @@ function load(file = process.env.FFB_CONFIG || path.join(ROOT, 'config.json')) {
     router: { ...router, driver: String(router.driver || 'xiaomi'), host: String(router.host || '192.168.31.1') },
     sampleSeconds: int(raw.sampleSeconds ?? 3, 'sampleSeconds', 2, 60),
     keepDays: int(raw.keepDays ?? 7, 'keepDays', 1, 60),
+    trustIpHours: int(raw.trustIpHours ?? 24, 'trustIpHours', 0, 720),
     updateMirror: mirror((raw.update || {}).mirror),
     dataDir: process.env.FFB_DATA || path.join(ROOT, 'data'),
   };

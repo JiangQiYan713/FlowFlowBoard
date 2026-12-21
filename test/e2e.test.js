@@ -27,9 +27,9 @@ function start(cfg, dir = tmp()) {
   app.exit = new Promise((r) => child.on('exit', r));
   return app;
 }
-function call(port, method, url, { body, cookie } = {}) {
+function call(port, method, url, { body, cookie, localAddress } = {}) {
   return new Promise((resolve, reject) => {
-    const req = https.request({ host: '127.0.0.1', port, path: url, method, rejectUnauthorized: false, agent: false, headers: cookie ? { cookie } : {} }, (res) => {
+    const req = https.request({ host: '127.0.0.1', port, path: url, method, localAddress, rejectUnauthorized: false, agent: false, headers: cookie ? { cookie } : {} }, (res) => {
       let text = '';
       res.on('data', (c) => { text += c; });
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }));
@@ -109,7 +109,57 @@ test('完整流程', { timeout: 60e3 }, async (t) => {
   await sleep(4500);
   assert.strictEqual(state.attempts, n + 1);
   assert.strictEqual((await call(port, 'POST', '/api/login', { body: { password: 'changed' } })).status, 200);
-  assert.strictEqual((await call(port, 'GET', '/api/state', { cookie })).status, 401);
+  assert.strictEqual((await call(port, 'GET', '/api/history', { cookie })).status, 401);
+});
+
+test('同一 IP 登录后免密', { timeout: 40e3 }, async (t) => {
+  const { server, state: router } = createMock();
+  const cfg = { port: await freePort(), listen: '127.0.0.1', router: { host: `127.0.0.1:${await listen(server)}` }, sampleSeconds: 2 };
+  let app = start(cfg);
+  t.after(() => { app.child.kill('SIGKILL'); server.closeAllConnections?.(); server.close(); });
+  await until(() => app.out.includes('启动成功'));
+  const file = path.join(app.dir, 'data/sessions.json');
+  const restart = async (extra, edit) => {
+    app.child.stdin.write('stop\r\n');
+    assert.strictEqual(await app.exit, 0);
+    if (edit) fs.writeFileSync(file, JSON.stringify(edit(JSON.parse(fs.readFileSync(file, 'utf8')))));
+    app = start({ ...cfg, ...extra }, app.dir);
+    await until(() => app.out.includes('启动成功'));
+  };
+  const state = (opt) => call(cfg.port, 'GET', '/api/state', opt);
+  const login = (password = 'router-pass') => call(cfg.port, 'POST', '/api/login', { body: { password } });
+  assert.strictEqual((await call(cfg.port, 'POST', '/api/login', { body: { password: 'bad' } })).status, 401);
+  assert.strictEqual((await state()).status, 401);
+  assert.strictEqual((await login()).status, 200);
+  await restart();
+  // 没有 Cookie：换取会话，有效期不超过 24 小时
+  const res = await state();
+  assert.strictEqual(res.status, 200);
+  const [, cookie, age] = /^(ffb_session=[\w-]+);.*Max-Age=(\d+); HttpOnly; Secure; SameSite=Strict$/.exec(res.headers['set-cookie'][0]);
+  assert.ok(age > 86000 && age <= 86400);
+  assert.strictEqual((await state({ cookie })).headers['set-cookie'], undefined);
+  assert.strictEqual((await call(cfg.port, 'GET', '/api/history', { cookie })).status, 200);
+  // 没有会话时其他接口仍然拒绝；其他 IP 不受影响
+  for (const [m, u] of [['GET', '/api/history'], ['POST', '/api/forwards/delete'], ['POST', '/api/rename'], ['POST', '/api/logout']]) assert.strictEqual((await call(cfg.port, m, u)).status, 401);
+  if (process.platform === 'linux') assert.strictEqual((await state({ localAddress: '127.0.0.2' })).status, 401);
+  // 退出后立即需要密码
+  assert.strictEqual((await call(cfg.port, 'POST', '/api/logout', { cookie })).status, 200);
+  assert.strictEqual((await state()).status, 401);
+  // 到期后需要密码
+  assert.strictEqual((await login()).status, 200);
+  await restart({}, (s) => { assert.ok(s['ip:127.0.0.1']); return { ...s, 'ip:127.0.0.1': Date.now() - 1 }; });
+  assert.strictEqual((await state()).status, 401);
+  // 路由器密码改变后失效
+  assert.strictEqual((await login()).status, 200);
+  assert.strictEqual((await state()).status, 200);
+  router.password = 'changed';
+  app.child.stdin.write('setpw changed\r\n');
+  await until(() => app.out.includes('密码已保存'));
+  assert.strictEqual((await state()).status, 401);
+  // 设为 0 时关闭，已有的记录也不再生效
+  assert.strictEqual((await login('changed')).status, 200);
+  await restart({ trustIpHours: 0 });
+  assert.strictEqual((await state()).status, 401);
 });
 
 test('setpw 保存密码并自动登录', { timeout: 40e3 }, async (t) => {

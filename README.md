@@ -45,6 +45,7 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 | `router.driver` | `xiaomi` | 路由器类型，见下文 |
 | `router.host` | `192.168.31.1` | 路由器地址 |
 | `update.mirror` | 空 | GitHub 下载加速地址前缀（`https://` 开头），会拼在下载链接前面 |
+| `trustIpHours` | `24` | 登录后同一 IP 免密的小时数，0-720；`0` 表示关闭，见“说明” |
 | `sampleSeconds` | `3` | 采样间隔，2-60 秒 |
 | `keepDays` | `7` | 历史保留天数，1-60；界面最多显示 7 天 |
 
@@ -107,6 +108,8 @@ netsh advfirewall firewall add rule name="FlowFlowBoard" dir=in action=allow pro
 - 如果设备能列出但流量一直是 0 或“无数据”，点右上角“导出诊断”，把文件发给开发者。文件里的设备名、MAC 和 IP 网段已脱敏。
 - 修改路由器管理密码后，用 `setpw 新密码` 更新，或在网页上用新密码登录一次。之前登录的网页会全部退出。
 - 网页登录有效期 30 天，面板重启或更新后仍然有效。
+- 用密码登录后，同一 IP 在 24 小时内换浏览器或清除 Cookie 也不用再输密码。从输入密码时算起，到期不会自动延长；点“退出”或路由器密码改变后立即失效。
+- 免密按连接来源 IP 判断。如果通过 frp、反向代理等把面板开放到外网，所有访客可能显示为同一个 IP，一人登录后其他人也能免密进入，这种情况请把 `trustIpHours` 设为 `0`。
 
 ## 更换路由器
 

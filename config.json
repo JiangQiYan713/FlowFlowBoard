@@ -12,6 +12,7 @@
   "update": {
     "mirror": ""
   },
+  "trustIpHours": 24,
   "sampleSeconds": 3,
   "keepDays": 7
 }

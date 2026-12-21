@@ -60,7 +60,10 @@ class Sessions {
     this.save();
     return id;
   }
-  delete(id) { this.map.delete(Sessions.key(id)); this.save(); }
+  // 同一 IP 免密：记录到期时间，与会话存在同一份文件里
+  trust(ip, expires) { this.map.set(`ip:${ip}`, expires); this.save(); }
+  trustedUntil(ip) { const expires = this.map.get(`ip:${ip}`); return expires > Date.now() ? expires : 0; }
+  delete(id, ip) { this.map.delete(Sessions.key(id)); this.map.delete(`ip:${ip}`); this.save(); }
   clear() { this.map.clear(); this.save(); }
   save() {
     for (const [k, expires] of this.map) if (!(expires > Date.now())) this.map.delete(k);
@@ -100,6 +103,11 @@ function createApp(cfg, collector, store, forwards) {
     return sessions.has(found[1]) ? found[1] : null;
   }
 
+  const clientIp = (req) => String(req.socket.remoteAddress).replace(/^::ffff:/, '');
+  const sessionCookie = (id, expires) => ({
+    'Set-Cookie': `${COOKIE}=${id}; Path=/; Max-Age=${Math.floor((expires - Date.now()) / 1000)}; HttpOnly; Secure; SameSite=Strict`,
+  });
+
   function readJson(req) {
     return new Promise((resolve, reject) => {
       let text = '';
@@ -111,7 +119,7 @@ function createApp(cfg, collector, store, forwards) {
   }
 
   async function login(req, res) {
-    const ip = req.socket.remoteAddress;
+    const ip = clientIp(req);
     const now = Date.now();
     for (const [k, list] of failures) if (list[list.length - 1] < now - FAIL_WINDOW) failures.delete(k);
     const recent = (failures.get(ip) || []).filter((t) => t > now - FAIL_WINDOW);
@@ -129,10 +137,8 @@ function createApp(cfg, collector, store, forwards) {
     }
     if (!ok) return send(req, res, 401, { error: '密码不正确' });
     failures.delete(ip);
-    const id = sessions.create(now + SESSION_MS);
-    return send(req, res, 200, { ok: true }, undefined, {
-      'Set-Cookie': `${COOKIE}=${id}; Path=/; Max-Age=${SESSION_MS / 1000}; HttpOnly; Secure; SameSite=Strict`,
-    });
+    if (cfg.trustIpHours) sessions.trust(ip, now + cfg.trustIpHours * 3600e3);
+    return send(req, res, 200, { ok: true }, undefined, sessionCookie(sessions.create(now + SESSION_MS), now + SESSION_MS));
   }
 
   async function handle(req, res) {
@@ -143,7 +149,17 @@ function createApp(cfg, collector, store, forwards) {
       return send(req, res, 200, f.body, f.type);
     }
     if (route === 'POST /api/login') return login(req, res);
-    const id = sessionId(req);
+    let id = sessionId(req);
+    let headers;
+    // 免密 IP 只在读取状态时换取会话，不直接放行其他接口：
+    // 否则别的网站能借这台设备的浏览器发请求修改路由器，会话 Cookie 的 SameSite 可以挡住
+    if (!id && route === 'GET /api/state' && cfg.trustIpHours) {
+      const expires = sessions.trustedUntil(clientIp(req));
+      if (expires) {
+        id = sessions.create(expires);
+        headers = sessionCookie(id, expires);
+      }
+    }
     if (!url.pathname.startsWith('/api/')) return send(req, res, 404, '404', 'text/plain; charset=utf-8');
     if (!id) return send(req, res, 401, { error: '请先登录' });
 
@@ -159,7 +175,7 @@ function createApp(cfg, collector, store, forwards) {
         today: store.today(),
         aliases: store.aliases,
         bindings: collector.bindings,
-      });
+      }, undefined, headers);
     }
     if (route === 'GET /api/history') {
       const range = url.searchParams.get('range') || '5m';
@@ -205,7 +221,7 @@ function createApp(cfg, collector, store, forwards) {
       return send(req, res, 200, result);
     }
     if (route === 'POST /api/logout') {
-      sessions.delete(id);
+      sessions.delete(id, clientIp(req));
       return send(req, res, 200, { ok: true }, undefined, { 'Set-Cookie': `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
     }
     return send(req, res, 404, { error: '接口不存在' });
