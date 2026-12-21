@@ -1,0 +1,14 @@
+{
+  "port": 40073,
+  "listen": "0.0.0.0",
+  "https": {
+    "certFile": "",
+    "keyFile": ""
+  },
+  "router": {
+    "driver": "xiaomi",
+    "host": "192.168.31.1"
+  },
+  "sampleSeconds": 3,
+  "keepDays": 7
+}

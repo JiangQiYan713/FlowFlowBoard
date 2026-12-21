@@ -1,0 +1,121 @@
+'use strict';
+const assert = require('node:assert');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createMock } = require('../scripts/mock-router');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ffb-'));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const listen = (server) => new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
+async function until(fn, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) { const v = await fn(); if (v) return v; }
+  throw new Error('等待超时');
+}
+
+function start(cfg, dir = tmp()) {
+  fs.writeFileSync(path.join(dir, 'config.json'), '\uFEFF' + JSON.stringify(cfg));
+  const child = spawn(process.execPath, [path.join(__dirname, '../app/server.js')], { env: { ...process.env, FFB_CONFIG: path.join(dir, 'config.json'), FFB_DATA: path.join(dir, 'data') } });
+  const app = { child, dir, out: '' };
+  child.stdout.on('data', (c) => { app.out += c; });
+  child.stderr.on('data', (c) => { app.out += c; });
+  app.exit = new Promise((r) => child.on('exit', r));
+  return app;
+}
+function call(port, method, url, { body, cookie } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({ host: '127.0.0.1', port, path: url, method, rejectUnauthorized: false, agent: false, headers: cookie ? { cookie } : {} }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text, json: () => JSON.parse(text) }));
+    });
+    req.on('error', reject);
+    req.end(body && JSON.stringify(body));
+  });
+}
+async function freePort() {
+  const s = net.createServer();
+  const port = await listen(s);
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+test('完整流程', { timeout: 60e3 }, async (t) => {
+  const { server, state } = createMock();
+  const routerPort = await listen(server);
+  const port = await freePort();
+  const cfg = { port, listen: '127.0.0.1', router: { host: `127.0.0.1:${routerPort}` }, sampleSeconds: 2 };
+  let app = start(cfg);
+  t.after(() => { app.child.kill('SIGKILL'); server.closeAllConnections?.(); server.close(); });
+  await until(() => app.out.includes('启动成功'));
+
+  // http 自动跳转
+  const redirect = await new Promise((r) => http.get({ port, host: '127.0.0.1', path: '/?a=1', agent: false }, r));
+  assert.strictEqual(redirect.statusCode, 307);
+  assert.strictEqual(redirect.headers.location, `https://127.0.0.1:${port}/?a=1`);
+
+  assert.strictEqual((await call(port, 'GET', '/')).status, 200);
+  for (const url of ['/api/state', '/api/history', '/api/diagnostics']) assert.strictEqual((await call(port, 'GET', url)).status, 401);
+  assert.strictEqual((await call(port, 'GET', '/../config.json')).status, 404);
+  assert.strictEqual((await call(port, 'POST', '/api/login', { body: { password: 'bad' } })).status, 401);
+  const ok = await call(port, 'POST', '/api/login', { body: { password: 'router-pass' } });
+  assert.strictEqual(ok.status, 200);
+  assert.match(ok.headers['set-cookie'][0], /HttpOnly; Secure; SameSite=Strict/);
+  const cookie = ok.headers['set-cookie'][0].split(';')[0];
+  const get = async (u) => (await call(port, 'GET', u, { cookie })).json();
+  await until(async () => (await get('/api/state')).state === 'ok');
+  assert.strictEqual((await get('/api/state')).latest.devices.length, 8);
+  await until(async () => (await get('/api/history?range=5m')).t.length >= 2);
+  const diag = await call(port, 'GET', '/api/diagnostics', { cookie });
+  assert.ok(!/AA:BB|NAS|192\.168/.test(diag.text));
+
+  // 登录过期后自动重新登录
+  state.token = 'expired';
+  await until(() => state.logins === 2);
+  await until(async () => (await get('/api/state')).state === 'ok');
+
+  // 面板输错密码不会打到路由器；多次输错会被限制
+  const before = state.attempts;
+  const codes = [];
+  for (let i = 0; i < 6; i++) codes.push((await call(port, 'POST', '/api/login', { body: { password: 'bad' } })).status);
+  assert.deepStrictEqual(codes, [401, 401, 401, 401, 401, 429]);
+  assert.strictEqual(state.attempts, before);
+
+  // 端口占用时退出码为 1
+  const clash = start(cfg);
+  assert.strictEqual(await clash.exit, 1);
+  assert.match(clash.out, /已被占用/);
+
+  // stop 命令安全退出，重启后自动恢复采集
+  app.child.stdin.write('stop\r\n');
+  assert.strictEqual(await app.exit, 0);
+  assert.strictEqual(fs.readdirSync(path.join(app.dir, 'data/history')).length >= 1, true);
+  app = start(cfg, app.dir);
+  await until(() => app.out.includes('路由器状态：已连接'));
+
+  // 路由器密码改变后只尝试一次，不反复重试
+  state.password = 'changed';
+  state.token = 'expired';
+  const n = state.attempts;
+  await until(() => app.out.includes('密码被拒绝'));
+  await sleep(4500);
+  assert.strictEqual(state.attempts, n + 1);
+  assert.strictEqual((await call(port, 'POST', '/api/login', { body: { password: 'changed' } })).status, 200);
+});
+
+test('stdin 关闭后继续运行；配置错误时给出提示', { timeout: 20e3 }, async () => {
+  const app = start({ port: await freePort(), listen: '127.0.0.1' });
+  app.child.stdin.end();
+  await until(() => app.out.includes('启动成功'));
+  await sleep(500);
+  assert.strictEqual(app.child.exitCode, null);
+  app.child.kill('SIGKILL');
+  const bad = start({ port: 'abc' });
+  assert.strictEqual(await bad.exit, 1);
+  assert.match(bad.out, /port 必须是/);
+});

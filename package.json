@@ -1,0 +1,13 @@
+{
+  "name": "flowflowboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "局域网设备流量监控面板",
+  "main": "app/server.js",
+  "scripts": {
+    "start": "node app/server.js",
+    "test": "node --test",
+    "build": "bash scripts/build-release.sh"
+  },
+  "engines": { "node": ">=18" }
+}

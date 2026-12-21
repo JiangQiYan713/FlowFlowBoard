@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowFlowBoard</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M1 11l4-5 3 3 6-7' fill='none' stroke='%23257de0' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="login" hidden>
+  <form id="login-form">
+    <h1>FlowFlowBoard</h1>
+    <p>请输入路由器的管理密码。面板用它读取设备流量，本机不保存密码原文，只保存哈希。</p>
+    <input type="text" name="username" value="admin" autocomplete="username" hidden>
+    <label for="password">路由器管理密码</label>
+    <input id="password" type="password" autocomplete="current-password" required>
+    <p id="login-error" class="error" role="alert"></p>
+    <button type="submit" class="primary">登录</button>
+  </form>
+</main>
+
+<div id="board" hidden>
+  <header>
+    <h1>FlowFlowBoard</h1>
+    <span id="status" role="status"></span>
+    <span class="spacer"></span>
+    <a id="diag" href="api/diagnostics" download>导出诊断</a>
+    <button id="logout" type="button" class="link">退出</button>
+  </header>
+  <div class="controls">
+    <div class="seg" id="range" role="group" aria-label="时间范围">
+      <button type="button" data-v="5m">5 分钟</button><button type="button" data-v="1h">1 小时</button><button type="button" data-v="24h">24 小时</button><button type="button" data-v="7d">7 天</button>
+    </div>
+    <div class="seg" id="unit" role="group" aria-label="速率单位">
+      <button type="button" data-v="byte">MB/s</button><button type="button" data-v="bit">Mbps</button>
+    </div>
+  </div>
+
+  <section class="panel">
+    <div class="head">
+      <h2 id="total-title">总流量</h2>
+      <div class="legend"><span><i class="down"></i>下行</span><span><i class="up"></i>上行</span></div>
+    </div>
+    <dl class="figures">
+      <div><dt><i class="down"></i>当前下行</dt><dd id="wan-down">–</dd></div>
+      <div><dt><i class="up"></i>当前上行</dt><dd id="wan-up">–</dd></div>
+      <div><dt>今日下载</dt><dd id="day-down">–</dd></div>
+      <div><dt>今日上传</dt><dd id="day-up">–</dd></div>
+      <div><dt>在线设备</dt><dd id="online">–</dd></div>
+    </dl>
+    <div id="total-chart" class="chart"></div>
+  </section>
+
+  <div class="head devices-head">
+    <h2>设备</h2>
+    <span class="spacer"></span>
+    <label class="check"><input type="checkbox" id="offline"> 显示已离线设备</label>
+    <select id="sort" aria-label="设备排序"><option value="traffic">按流量排序</option><option value="name">按名称排序</option></select>
+    <div class="seg" id="view" role="group" aria-label="显示方式">
+      <button type="button" data-v="chart">曲线</button><button type="button" data-v="table">表格</button>
+    </div>
+  </div>
+  <p id="empty" class="muted" hidden></p>
+  <div id="cards"></div>
+  <div id="table-wrap" hidden><table>
+    <thead><tr><th>设备</th><th>IP</th><th>连接</th><th class="n">当前下行</th><th class="n">当前上行</th><th class="n">平均下行</th><th class="n">平均上行</th><th class="n">峰值下行</th><th class="n">峰值上行</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table></div>
+</div>
+<div id="tip" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
